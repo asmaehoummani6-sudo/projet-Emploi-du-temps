@@ -1,0 +1,227 @@
+<!DOCTYPE html>
+<html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Emploi du temps universitaire</title>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400;12..96,700&display=swap" rel="stylesheet">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<style>
+:root{--encre:#182a4a;--fond:#eef2fb;--carte:#fff;--amphi:#5b45d6;--td:#087f6a;--labo:#c2500f;--craie:#ffd84d}
+*{box-sizing:border-box}
+body{margin:0;background:var(--fond);color:var(--encre);font:15px 'Bricolage Grotesque',system-ui,sans-serif}
+header{background:var(--encre);color:#fff;padding:14px 22px;display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+h1{margin:0 auto 0 0;font-size:26px}
+button,input,select{font:inherit;padding:8px 10px;border-radius:8px;border:1px solid #b8c2da;background:#fff;color:var(--encre)}
+button{cursor:pointer;border:0;font-weight:700}
+.go{background:var(--craie)}
+main{display:grid;grid-template-columns:330px 1fr;gap:16px;padding:16px}
+section{background:var(--carte);border-radius:14px;padding:14px;min-width:0}
+nav{display:flex;flex-wrap:wrap;gap:4px;margin-bottom:12px}
+nav button{background:var(--fond)} nav button.on{background:var(--encre);color:#fff}
+#form{display:grid;gap:8px} #form label{display:grid;gap:3px} #form button{background:var(--amphi);color:#fff}
+li{display:flex;justify-content:space-between;gap:8px;padding:6px 0;border-bottom:1px solid #e3e8f4}
+ul{list-style:none;padding:0;max-height:300px;overflow:auto}
+li button{background:none;color:#b3261e;padding:0}
+.outils{display:flex;flex-wrap:wrap;gap:8px 14px;margin-bottom:10px;align-items:center}
+#msg{white-space:pre-wrap;margin:0 0 10px;font-weight:700}
+.scroll{overflow-x:auto}
+.cal{display:grid;grid-template-columns:52px repeat(6,minmax(120px,1fr));min-width:100%}
+.jour{position:relative;border-left:1px solid #d5dcee;background-image:linear-gradient(#d5dcee 1px,transparent 1px);background-size:100% 84px}
+.tete{font-weight:700;text-align:center;padding:6px;text-transform:capitalize}
+.axe{position:relative;font-size:12px}
+.axe span{position:absolute;right:6px;transform:translateY(-50%)}
+.bloc{position:absolute;overflow:hidden;color:#fff;border:2px solid #fff;border-radius:8px;padding:3px 4px;font-size:12px;line-height:1.2;text-align:left;font-weight:400;cursor:pointer;word-break:break-word}
+.bloc b{font-weight:700}
+.amphi{background:var(--amphi)}.td{background:var(--td)}.labo{background:var(--labo)}
+.pause{position:absolute;left:0;right:0;background:#fff3bf;text-align:center;font-size:12px;display:flex;align-items:center;justify-content:center}
+.leg span{color:#fff;border-radius:6px;padding:2px 8px}
+@media(max-width:800px){main{grid-template-columns:1fr}}
+@media print{header,main>section:first-child,.outils{display:none}main{display:block}}
+</style></head><body>
+<header>
+<h1>Emploi du temps</h1>
+<label>Optimiser (jusqu'à 10 s) <input type="checkbox" id="opt" checked></label>
+<button class="go" id="gen">Générer le planning</button>
+<button id="xlsx">Télécharger Excel</button>
+<label>Lundi de départ <input type="date" id="debut"></label>
+<button id="ics">Télécharger le calendrier</button>
+<button id="save">Enregistrer le projet</button>
+<label>Ouvrir un projet <input type="file" id="open" accept=".json"></label>
+</header>
+<main>
+<section><nav id="tabs"></nav><form id="form"></form><ul id="liste"></ul></section>
+<section>
+<div id="msg" role="status">Chargement…</div>
+<div class="outils"><label>Afficher <select id="filtre"></select></label>
+<label>Taille du texte <select id="taille">
+<option value="auto">Automatique (ajustée)</option><option value="8">Très petit</option><option value="10">Petit</option><option value="12">Moyen</option><option value="14">Grand</option><option value="16">Très grand</option></select></label>
+<span class="leg"><span class="amphi">CM</span> <span class="td">TD</span> <span class="labo">TP</span></span></div>
+<div class="scroll"><div class="cal" id="cal"></div></div>
+</section>
+</main>
+<script>
+const $=s=>document.querySelector(s);
+// Valeurs par défaut ; elles sont remplacées par celles du serveur Prolog (config)
+let J=['lundi','mardi','mercredi','jeudi','vendredi','samedi'], DEB=480, FIN=1080;
+const PX=84;                                   // pixels par heure
+const pad=n=>String(n).padStart(2,'0');
+const fmt=m=>{const h=Math.floor(m/60),r=m%60;return r?`${h}h${pad(r)}`:`${h}h`};
+const fmtDuree=m=>{const h=Math.floor(m/60),r=m%60;return h?(r?`${h} h ${pad(r)}`:`${h} h`):`${r} min`};
+const ypx=m=>(m-DEB)*PX/60;
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+let D={groupes:[],salles:[],seances:[],indispos:[],preferences:[],pause:null}, plan=[], onglet='salles';
+const TYPES=[['amphi','CM (amphi)'],['td','TD (salle TD)'],['labo','TP (laboratoire)']];
+const groupes=()=>D.groupes.map(g=>[g.nom,g.nom]);
+const profs=()=>[...new Set(D.seances.map(s=>s.enseignant))].map(e=>[e,e]);
+// champs : [clé, libellé, type ou liste de choix]  (types : text, number, heure, duree)
+const F={
+salles:['Salles',[['nom','Nom','text'],['capacite','Capacité','number'],['type','Type',()=>TYPES]],s=>`${s.nom} (${s.type}, ${s.capacite} places)`],
+groupes:['Promo et groupes',[['nom','Nom','text'],['effectif','Effectif','number'],['parent','Fait partie de',()=>[['','aucun (promo)'],...groupes()]]],g=>`${g.nom}, ${g.effectif} étudiants${g.parent?' ('+g.parent+')':''}`],
+seances:['CM, TD, TP',[['id','Code unique (ex. algo_tp1)','text'],['matiere','Matière','text'],['enseignant','Professeur','text'],['groupe','Groupe',groupes],['type','Type',()=>TYPES],['duree','Durée en heures (ex. 1.5 = 1h30)','duree']],s=>`${s.id} : ${s.enseignant}, ${s.groupe}, ${fmtDuree(s.duree)}`],
+indispos:['Indisponibilités',[['enseignant','Professeur',profs],['jour','Jour',()=>J.map(j=>[j,j])],['debut','De (ex. 8.5 = 8h30)','heure'],['fin','À (ex. 12 = 12h)','heure']],i=>`${i.enseignant} : ${i.jour} ${fmt(i.debut)}–${fmt(i.fin)}`],
+preferences:['Préférences',[['enseignant','Professeur',profs],['type','Souhait',()=>[['pas_avant','Pas avant'],['pas_apres','Pas après']]],['heure','Heure (ex. 10 ou 14.5)','heure']],p=>`${p.enseignant} : ${p.type.replace('_',' ')} ${fmt(p.heure)}`]};
+const ATTR={text:'type="text"',number:'type="number" min="1" step="1"',
+  heure:'type="number" min="0" max="24" step="0.5"',duree:'type="number" min="0.5" max="10" step="0.5"'};
+
+function dire(t){$('#msg').textContent=t}
+async function api(url,corps){
+  const r=await fetch('/api/'+url,corps?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(corps)}:{});
+  const j=await r.json(); if(j.ok===false) throw Error(j.message); return j;
+}
+function panneau(){
+  const [,champs,texte]=F[onglet];
+  $('#tabs').innerHTML=Object.keys(F).map(k=>`<button data-k="${k}" class="${k==onglet?'on':''}">${F[k][0]}</button>`).join('');
+  $('#form').innerHTML=champs.map(([k,l,t])=>`<label>${l}${typeof t=='function'
+    ?`<select name="${k}" ${k=='parent'?'':'required'}>${t().map(([v,n])=>`<option value="${esc(v)}">${esc(n)}</option>`).join('')}</select>`
+    :`<input name="${k}" ${ATTR[t]} required>`}</label>`).join('')+'<button>Ajouter</button>';
+  $('#liste').innerHTML=D[onglet].map((x,i)=>`<li>${esc(texte(x))}<button data-i="${i}">Supprimer</button></li>`).join('')||'<li>Rien pour le moment. Remplissez le formulaire.</li>';
+}
+function modifie(){plan=[];panneau();filtres();calendrier();dire('Données modifiées. Cliquez sur « Générer le planning ».')}
+$('#tabs').onclick=e=>{if(e.target.dataset.k){onglet=e.target.dataset.k;panneau()}};
+// les heures et durées sont saisies en heures (décimales) et stockées en minutes
+const lire=(t,v)=>t=='number'?parseInt(v,10):(t=='heure'||t=='duree')?Math.round(parseFloat(v.replace(',','.'))*60):v;
+$('#form').onsubmit=e=>{
+  e.preventDefault(); const o={};
+  for(const [k,,t] of F[onglet][1]){
+    const v=e.target.elements[k].value.trim(); o[k]=lire(t,v);
+    if((t=='number'||t=='heure'||t=='duree')&&Number.isNaN(o[k])) return dire('Valeur numérique invalide.');
+    if((t=='heure'||t=='duree')&&o[k]%30) return dire('Utilisez des demi-heures (ex. 8.5, 9, 9.5).');
+  }
+  if(onglet=='salles') o.id=Math.max(0,...D.salles.map(s=>s.id))+1;
+  if((onglet=='seances'&&D.seances.some(s=>s.id==o.id))||(onglet=='groupes'&&D.groupes.some(g=>g.nom==o.nom))) return dire('Ce nom existe déjà. Choisissez-en un autre.');
+  if(onglet=='indispos'&&o.fin<=o.debut) return dire('L’heure de fin doit être après l’heure de début.');
+  D[onglet].push(o); modifie();
+};
+$('#liste').onclick=e=>{
+  const i=e.target.dataset.i; if(i===undefined) return;
+  if(onglet=='groupes'){
+    const n=D.groupes[i].nom;
+    if(D.seances.some(s=>s.groupe==n)||D.groupes.some(g=>g.parent==n)) return dire('Supprimez d’abord les séances et sous-groupes de '+n+'.');
+  }
+  D[onglet].splice(i,1); modifie();
+};
+function filtres(){
+  const v=$('#filtre').value, vals=(k,l)=>[...new Set(l)].map(x=>`<option value="${esc(k+'|'+x)}">${k} : ${esc(x)}</option>`).join('');
+  $('#filtre').innerHTML='<option value="">tout</option>'+vals('groupe',D.groupes.map(g=>g.nom))+vals('professeur',D.seances.map(s=>s.enseignant))+vals('salle',D.salles.map(s=>s.nom));
+  $('#filtre').value=v; if($('#filtre').selectedIndex<0)$('#filtre').value='';
+}
+// un groupe suit aussi les cours de ses parents (la promo) et de ses sous-groupes
+const monte=(a,b)=>{while(a){if(a==b)return true;a=D.groupes.find(g=>g.nom==a)?.parent}return false};
+function visibles(){
+  const [k,v]=$('#filtre').value.split('|');
+  return plan.filter(s=>!k||(k=='groupe'?monte(s.groupe,v)||monte(v,s.groupe):k=='salle'?s.salle_nom==v:s.enseignant==v));
+}
+// Taille du texte : automatique (réduite jusqu'à ce que tout rentre) ou fixe.
+// Appelée après chaque réaffichage du calendrier, donc après chaque ajout.
+function ajuster(){
+  const m=$('#taille').value;
+  document.querySelectorAll('.bloc').forEach(b=>{
+    if(m!='auto'){b.style.fontSize=m+'px';return}
+    let f=15; b.style.fontSize=f+'px';
+    while(f>11&&(b.scrollHeight>b.clientHeight+1||b.scrollWidth>b.clientWidth+1)){f-=0.5;b.style.fontSize=f+'px'}
+  });
+}
+function calendrier(){
+  const HT=(FIN-DEB)*PX/60, off=((60-DEB%60)%60)*PX/60;
+  // Chaque jour s'élargit selon le nombre de cours en parallèle, pour rester lisible.
+  const largeurs=J.map(j=>{const fins=[];
+    visibles().filter(s=>s.jour==j).sort((a,b)=>a.debut-b.debut).forEach(s=>{let n=fins.findIndex(f=>f<=s.debut);if(n<0)n=fins.length;fins[n]=s.fin});
+    const t=+$('#taille').value||12;
+    return `minmax(${Math.max(140,fins.length*t*10)}px,1fr)`});
+  $('#cal').style.gridTemplateColumns='52px '+largeurs.join(' ');
+  let h='<div></div>'+J.map(j=>`<div class="tete">${j}</div>`).join('');
+  h+=`<div class="axe" style="height:${HT}px"><span style="top:8px;transform:none">${fmt(DEB)}</span>`;
+  for(let m=Math.floor(DEB/60)*60+60;m<FIN;m+=60) h+=`<span style="top:${ypx(m)}px">${fmt(m)}</span>`;
+  h+='</div>';
+  const p=D.pause;
+  for(const j of J){
+    const l=visibles().filter(s=>s.jour==j).sort((a,b)=>a.debut-b.debut), fins=[];
+    for(const s of l){let n=fins.findIndex(f=>f<=s.debut);if(n<0)n=fins.length;fins[n]=s.fin;s.col=n}
+    const w=100/(fins.length||1);
+    h+=`<div class="jour" style="height:${HT}px;background-position:0 ${off}px">`+(p?`<div class="pause" style="top:${ypx(p.debut)}px;height:${(p.fin-p.debut)*PX/60}px">Pause ${fmt(p.debut)}–${fmt(p.fin)}</div>`:'')+
+    l.map(s=>`<div class="bloc ${esc(s.type)}" data-id="${esc(s.id)}" style="top:${ypx(s.debut)}px;height:${(s.fin-s.debut)*PX/60}px;left:${s.col*w}%;width:${w}%"><b>${esc(s.matiere)}</b> ${esc(s.groupe)}<br>${esc(s.salle_nom)}<br>${esc(s.enseignant)}<br>${fmt(s.debut)}–${fmt(s.fin)}</div>`).join('')+'</div>';
+  }
+  $('#cal').innerHTML=h;
+  ajuster();
+}
+$('#filtre').onchange=calendrier;
+$('#taille').onchange=calendrier;
+let minuteur; addEventListener('resize',()=>{clearTimeout(minuteur);minuteur=setTimeout(ajuster,150)});
+$('#cal').onclick=async e=>{
+  const b=e.target.closest('.bloc'); if(!b)return;
+  try{dire((await api('expliquer',{plan,id:b.dataset.id})).texte)}catch(x){dire(x.message)}
+};
+$('#gen').onclick=async()=>{
+  $('#gen').disabled=true; plan=[]; calendrier(); dire('Prolog cherche un planning…');
+  try{
+    await api('charger',D);
+    try{const r=await api('planifier',{optimal:$('#opt').checked,fixes:[]}); plan=r.plan; dire(`Planning prêt : ${plan.length} séances. Cliquez sur un cours pour l’explication.`)}
+    catch(x){dire('Prolog : '+x.message); dire((await api('diagnostiquer',{fixes:[]})).texte)}
+  }catch(x){dire('Erreur : '+x.message)}
+  calendrier(); $('#gen').disabled=false;
+};
+function telecharger(nom,texte,type){
+  const a=document.createElement('a'); a.href=URL.createObjectURL(new Blob([texte],{type})); a.download=nom; a.click();
+}
+const pret=()=>plan.length||(dire('Générez d’abord le planning.'),false);
+$('#xlsx').onclick=()=>{
+  if(!pret())return;
+  if(!window.XLSX)return dire('Export Excel indisponible : vérifiez la connexion internet et rechargez la page.');
+  const wb=XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb,XLSX.utils.json_to_sheet([...plan].sort((a,b)=>J.indexOf(a.jour)-J.indexOf(b.jour)||a.debut-b.debut)
+    .map(s=>({Jour:s.jour,Début:fmt(s.debut),Fin:fmt(s.fin),Matière:s.matiere,Type:s.type,Professeur:s.enseignant,Groupe:s.groupe,Salle:s.salle_nom}))),'Planning');
+  D.groupes.forEach((g,i)=>{
+    const t=[['Heure',...J]];
+    for(let m=DEB;m<FIN;m+=30) t.push([fmt(m)+'–'+fmt(m+30),...J.map(j=>plan.filter(s=>s.jour==j&&s.debut<=m&&m<s.fin&&(monte(g.nom,s.groupe)||monte(s.groupe,g.nom))).map(s=>`${s.matiere} (${s.salle_nom})`).join(' / '))]);
+    const ws=XLSX.utils.aoa_to_sheet(t); ws['!cols']=t[0].map(()=>({wch:24}));
+    XLSX.utils.book_append_sheet(wb,ws,`${i+1} ${g.nom}`.replace(/[\\\/?*\[\]:]/g,'-').slice(0,31));
+  });
+  XLSX.writeFile(wb,'emploi_du_temps.xlsx');
+};
+$('#ics').onclick=()=>{
+  if(!pret())return;
+  const d0=$('#debut').value;
+  if(!d0||new Date(d0).getUTCDay()!=1)return dire('Choisissez la date d’un lundi de départ.');
+  const t=s=>String(s).replace(/[\\;,]/g,'\\$&');
+  const stamp=new Date().toISOString().replace(/[-:]|\.\d+/g,'');
+  const ev=visibles().map(s=>{
+    const d=new Date(d0); d.setUTCDate(d.getUTCDate()+J.indexOf(s.jour));
+    const q=m=>d.toISOString().slice(0,10).replace(/-/g,'')+'T'+pad(Math.floor(m/60))+pad(m%60)+'00';
+    return ['BEGIN:VEVENT','UID:'+s.id+'@planning','DTSTAMP:'+stamp,'DTSTART:'+q(s.debut),'DTEND:'+q(s.fin),'RRULE:FREQ=WEEKLY;COUNT=14',
+      'SUMMARY:'+t(s.matiere+' '+s.groupe),'LOCATION:'+t(s.salle_nom),'DESCRIPTION:'+t(s.enseignant),'END:VEVENT'].join('\r\n');
+  });
+  telecharger('emploi_du_temps.ics',['BEGIN:VCALENDAR','VERSION:2.0','PRODID:-//planning//FR',...ev,'END:VCALENDAR'].join('\r\n'),'text/calendar');
+};
+$('#save').onclick=()=>telecharger('projet.json',JSON.stringify({...D,version:2},null,2),'application/json');
+$('#open').onchange=async e=>{
+  try{const x=JSON.parse(await e.target.files[0].text());
+    if(x.version!==2) throw Error('ancien');
+    if(!['groupes','salles','seances','indispos','preferences'].every(k=>Array.isArray(x[k])))throw 0;
+    D=x; modifie();
+  }catch(err){dire(err.message=='ancien'?'Ce projet date d’une ancienne version (durées en heures) : il n’est plus compatible.':'Ce fichier n’est pas un projet valide.')}
+  e.target.value='';
+};
+panneau();filtres();calendrier();
+api('donnees').then(x=>{
+  D=x; if(x.config){J=x.config.jours;DEB=x.config.debut;FIN=x.config.fin}
+  panneau();filtres();calendrier();dire('Données chargées. Cliquez sur « Générer le planning ».')})
+.catch(()=>dire('Serveur Prolog introuvable. Lancez « swipl serveur.pl » puis ouvrez http://localhost:8080'));
+</script></body></html>
